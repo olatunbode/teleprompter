@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Teleprompter</title>
+<meta name="description" content="Free teleprompter video recorder">
+<meta name="theme-color" content="#14182a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Teleprompter">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===== Script / settings screen ===== -->
+<section id="screen-script" class="screen active">
+  <header class="topbar">
+    <h1>Teleprompter</h1>
+  </header>
+  <main class="script-main">
+    <label for="script" class="label">Your script</label>
+    <textarea id="script" placeholder="Paste or type your script here..." autocomplete="off" autocorrect="on" spellcheck="true"></textarea>
+    <div class="hint" id="script-stats">0 words</div>
+
+    <div class="settings">
+      <div class="setting">
+        <label for="speed">Scroll speed <span id="speed-val"></span></label>
+        <input type="range" id="speed" min="1" max="20" step="1">
+      </div>
+      <div class="setting">
+        <label for="size">Text size <span id="size-val"></span></label>
+        <input type="range" id="size" min="20" max="72" step="2">
+      </div>
+      <div class="setting">
+        <span class="label-inline">Camera</span>
+        <div class="seg" role="group" aria-label="Camera">
+          <button type="button" class="seg-btn" data-facing="user">Front</button>
+          <button type="button" class="seg-btn" data-facing="environment">Back</button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <footer class="bottombar">
+    <button id="go-record" class="btn btn-primary btn-big" type="button">Open camera</button>
+  </footer>
+</section>
+
+<!-- ===== Record screen ===== -->
+<section id="screen-record" class="screen">
+  <video id="preview" playsinline muted autoplay></video>
+
+  <div id="prompter" class="prompter" aria-label="Script. Tap to pause or resume scrolling.">
+    <div id="prompter-text" class="prompter-text"></div>
+    <div id="paused-badge" class="badge hidden">Paused - tap to resume</div>
+  </div>
+
+  <div id="countdown" class="countdown hidden" aria-live="assertive"></div>
+
+  <div id="rec-status" class="rec-status hidden">
+    <span class="rec-dot"></span><span id="rec-time">0:00</span>
+  </div>
+
+  <div id="cam-message" class="cam-message hidden" role="alert">
+    <p id="cam-message-text"></p>
+    <button id="cam-retry" class="btn btn-primary" type="button">Try again</button>
+    <button id="cam-back" class="btn" type="button">Back</button>
+  </div>
+
+  <div class="rec-controls">
+    <button id="btn-back" class="btn-round" type="button" aria-label="Back to script">&#8592;</button>
+    <div class="center-ctrl">
+      <button id="btn-record" class="btn-rec" type="button" aria-label="Start recording"><span></span></button>
+      <button id="btn-stop" class="btn-stop hidden" type="button" aria-label="Stop recording"><span></span>Stop</button>
+    </div>
+    <button id="btn-switch" class="btn-round" type="button" aria-label="Switch camera">&#8635;</button>
+  </div>
+  <div class="speed-ctrl">
+    <button id="speed-down" class="btn-small" type="button" aria-label="Slower">&minus;</button>
+    <span id="speed-live">Speed 5</span>
+    <button id="speed-up" class="btn-small" type="button" aria-label="Faster">+</button>
+  </div>
+</section>
+
+<!-- ===== Result screen ===== -->
+<section id="screen-result" class="screen">
+  <header class="topbar"><h1>Your video</h1></header>
+  <main class="result-main">
+    <video id="playback" playsinline controls></video>
+    <div class="hint" id="result-info"></div>
+  </main>
+  <footer class="bottombar result-actions">
+    <button id="btn-save" class="btn btn-primary btn-big" type="button">Save video</button>
+    <a id="download-link" class="btn btn-big" href="#" download>Download file</a>
+    <div class="row">
+      <button id="btn-again" class="btn" type="button">Record again</button>
+      <button id="btn-edit" class="btn" type="button">Edit script</button>
+    </div>
+    <div class="hint" id="save-msg" role="status"></div>
+  </footer>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>
