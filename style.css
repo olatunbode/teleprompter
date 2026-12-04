@@ -128,7 +128,18 @@ input[type=range] {
 /* --- Record screen --- */
 #screen-record { padding: 0; background: #000; }
 
-#preview {
+/* The stage has the same shape as the saved video, so the view and the file match. */
+#stage {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 100%;
+  height: 100%;
+  transform: translateX(-50%);
+  overflow: hidden;
+  background: #000;
+}
+#preview, #rec-canvas {
   position: absolute;
   inset: 0;
   width: 100%;

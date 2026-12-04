@@ -44,6 +44,14 @@
           <button type="button" class="seg-btn" data-facing="environment">Back</button>
         </div>
       </div>
+      <div class="setting">
+        <span class="label-inline">Mirror front camera (selfie view)</span>
+        <div class="seg" role="group" aria-label="Mirror front camera">
+          <button type="button" class="seg-btn" data-mirror="1">On</button>
+          <button type="button" class="seg-btn" data-mirror="0">Off</button>
+        </div>
+        <div class="hint">The saved video always looks the same as the camera view.</div>
+      </div>
     </div>
   </main>
   <footer class="bottombar">
@@ -53,7 +61,10 @@
 
 <!-- ===== Record screen ===== -->
 <section id="screen-record" class="screen">
-  <video id="preview" playsinline muted autoplay></video>
+  <div id="stage">
+    <canvas id="rec-canvas"></canvas>
+    <video id="preview" playsinline muted autoplay></video>
+  </div>
 
   <div id="prompter" class="prompter" aria-label="Script. Tap to pause or resume scrolling.">
     <div id="prompter-text" class="prompter-text"></div>

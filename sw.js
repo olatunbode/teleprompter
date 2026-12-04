@@ -1,6 +1,6 @@
 /* Minimal service worker: network-first for everything, cache only as offline fallback.
    Because the network is always tried first, new versions are picked up immediately. */
-var CACHE = 'teleprompter-v1';
+var CACHE = 'teleprompter-v2';
 var SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json',
   'icon-180.png', 'icon-192.png', 'icon-512.png'];
 

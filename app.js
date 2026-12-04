@@ -3,7 +3,8 @@
   'use strict';
 
   // ---------- Settings (persisted in localStorage) ----------
-  var KEYS = { script: 'tp.script', speed: 'tp.speed', size: 'tp.size', facing: 'tp.facing' };
+  var KEYS = { script: 'tp.script', speed: 'tp.speed', size: 'tp.size', facing: 'tp.facing', mirror: 'tp.mirror',
+    forceCanvas: 'tp.forceCanvas', noCanvas: 'tp.noCanvas' };
   var DEFAULT_SCRIPT =
     'Welcome! Paste your own script on the first screen.\n\n' +
     'Tap the red button. After a 3-2-1 countdown, recording starts and this text begins to scroll.\n\n' +
@@ -21,7 +22,8 @@
   var state = {
     speed: clamp(parseInt(load(KEYS.speed, '4'), 10) || 4, 1, 20),
     size: clamp(parseInt(load(KEYS.size, '40'), 10) || 40, 20, 72),
-    facing: load(KEYS.facing, 'user') === 'environment' ? 'environment' : 'user'
+    facing: load(KEYS.facing, 'user') === 'environment' ? 'environment' : 'user',
+    mirror: load(KEYS.mirror, '1') !== '0'
   };
 
   // ---------- Elements ----------
@@ -30,7 +32,8 @@
   var el = {
     script: $('script'), stats: $('script-stats'),
     speed: $('speed'), speedVal: $('speed-val'), size: $('size'), sizeVal: $('size-val'),
-    segBtns: document.querySelectorAll('.seg-btn'),
+    segBtns: document.querySelectorAll('[data-facing]'), mirBtns: document.querySelectorAll('[data-mirror]'),
+    stage: $('stage'), canvas: $('rec-canvas'),
     goRecord: $('go-record'),
     preview: $('preview'), prompter: $('prompter'), prompterText: $('prompter-text'),
     paused: $('paused-badge'), countdown: $('countdown'),
@@ -71,6 +74,12 @@
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
+    for (var j = 0; j < el.mirBtns.length; j++) {
+      var m = el.mirBtns[j];
+      var mOn = (m.getAttribute('data-mirror') === '1') === state.mirror;
+      m.classList.toggle('on', mOn);
+      m.setAttribute('aria-pressed', mOn ? 'true' : 'false');
+    }
   }
   function setSpeed(v) { state.speed = clamp(v, 1, 20); save(KEYS.speed, state.speed); renderSettings(); }
   el.speed.addEventListener('input', function () { setSpeed(parseInt(el.speed.value, 10)); });
@@ -82,6 +91,11 @@
       state.facing = e.currentTarget.getAttribute('data-facing'); save(KEYS.facing, state.facing); renderSettings();
     });
   }
+  for (var k = 0; k < el.mirBtns.length; k++) {
+    el.mirBtns[k].addEventListener('click', function (e) {
+      state.mirror = e.currentTarget.getAttribute('data-mirror') === '1'; save(KEYS.mirror, state.mirror ? '1' : '0'); renderSettings();
+    });
+  }
   renderSettings();
 
   function show(name) {
@@ -91,12 +105,16 @@
   // ---------- Camera ----------
   var stream = null;
   var cameraBusy = false;
+  var camToken = 0;      // changes each time the camera is opened or closed
+  var geo = null;        // shape of the saved video for the open camera
 
   function stopStream() {
+    camToken++;
     if (stream) {
       stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
     }
     stream = null;
+    geo = null;
     el.preview.srcObject = null;
   }
 
@@ -135,27 +153,102 @@
     return null;
   }
 
-  function videoConstraints(facing, detailed) {
-    var v = { facingMode: { ideal: facing } };
-    if (detailed) {
-      var portrait = window.innerHeight >= window.innerWidth;
-      v.width = { ideal: portrait ? 1080 : 1920 };
-      v.height = { ideal: portrait ? 1920 : 1080 };
-      v.frameRate = { ideal: 30 };
-    }
-    return v;
+  function screenPortrait() { return window.innerHeight >= window.innerWidth; }
+  function stopTracks(s) { s.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); }
+  function canvasOK() {
+    return !!(el.canvas.captureStream && el.canvas.getContext) && load(KEYS.noCanvas, '0') !== '1';
   }
 
-  function getMedia(facing) {
-    var md = navigator.mediaDevices;
-    // Try progressively simpler requests so we never fail just because a resolution is unavailable.
-    return md.getUserMedia({ video: videoConstraints(facing, true), audio: true })
-      .catch(function (err) {
-        if (err && (err.name === 'OverconstrainedError' || err.name === 'ConstraintNotSatisfiedError' || err.name === 'TypeError')) {
-          return md.getUserMedia({ video: videoConstraints(facing, false), audio: true });
-        }
+  function openStream(facing, dims) {
+    var v = { facingMode: { ideal: facing } };
+    if (dims) { v.width = { ideal: dims[0] }; v.height = { ideal: dims[1] }; v.frameRate = { ideal: 30 }; }
+    return navigator.mediaDevices.getUserMedia({ video: v, audio: true });
+  }
+
+  // Show the stream in the preview and wait until the real picture size is known.
+  // The size of the drawn picture is the only reliable value on iPhone.
+  function attach(s) {
+    return new Promise(function (resolve) {
+      var v = el.preview, done = false, poll = 0, timer = 0;
+      function fin() {
+        if (done) return; done = true;
+        clearInterval(poll); clearTimeout(timer);
+        resolve({ w: v.videoWidth, h: v.videoHeight });
+      }
+      v.srcObject = s;
+      var p = v.play();
+      if (p && p.catch) p.catch(function () {});
+      poll = setInterval(function () { if (v.videoWidth && v.videoHeight && v.readyState >= 2) fin(); }, 50);
+      timer = setTimeout(fin, 4000);
+    });
+  }
+
+  function fitsScreen(d) { return d.w === d.h || (d.h > d.w) === screenPortrait(); }
+
+  // iPhone gives an upright portrait picture when the request uses landscape numbers (1920x1080),
+  // and a wrong landscape picture when the request uses portrait numbers. Other browsers do the
+  // opposite. So: try, look at the real picture, and try the other way if the shape is wrong.
+  function acquire(facing, token) {
+    var tries = [[1920, 1080], [1080, 1920], null];
+    var i = 0;
+    function attempt(dims) {
+      return openStream(facing, dims).then(function (s) {
+        if (token !== camToken) { stopTracks(s); return null; }
+        return attach(s).then(function (d) {
+          if (token !== camToken) { stopTracks(s); return null; }
+          return { s: s, d: d };
+        });
+      });
+    }
+    function next() {
+      var dims = tries[i++];
+      var last = i >= tries.length;
+      return attempt(dims).then(function (r) {
+        if (!r) return null;
+        var good = r.d.w > 0 && fitsScreen(r.d) && (dims || Math.max(r.d.w, r.d.h) >= 1280);
+        if (good) return r;
+        stopTracks(r.s);
+        el.preview.srcObject = null;
+        // Nothing fits: use the best quality request. The recorder then crops the picture.
+        return last ? attempt(tries[0]) : next();
+      }, function (err) {
+        var soft = err && (err.name === 'OverconstrainedError' || err.name === 'ConstraintNotSatisfiedError' || err.name === 'TypeError');
+        if (soft && !last) return next();
         throw err;
       });
+    }
+    return next();
+  }
+
+  function even(n) { return Math.max(2, Math.round(n / 2) * 2); }
+
+  // Work out the shape of the saved video. The preview box gets the same shape.
+  function computeGeo(d, facing) {
+    var w = d.w || 1080, h = d.h || 1920;
+    var portrait = screenPortrait();
+    var match = fitsScreen({ w: w, h: h });
+    var crop = { sx: 0, sy: 0, sw: w, sh: h };
+    if (!match) {
+      var ar = portrait ? 9 / 16 : 16 / 9;
+      if (w / h > ar) { crop.sw = Math.round(h * ar); crop.sx = Math.round((w - crop.sw) / 2); }
+      else { crop.sh = Math.round(w / ar); crop.sy = Math.round((h - crop.sh) / 2); }
+    }
+    var scale = Math.min(1, 1920 / Math.max(crop.sw, crop.sh));
+    var ok = canvasOK();
+    var mirror = ok && state.mirror && facing === 'user';
+    return {
+      crop: crop, outW: even(crop.sw * scale), outH: even(crop.sh * scale),
+      portrait: portrait, match: match, mirror: mirror,
+      useCanvas: ok && (mirror || !match || load(KEYS.forceCanvas, '0') === '1')
+    };
+  }
+
+  function layoutStage() {
+    var ar = geo ? geo.outW / geo.outH : (screenPortrait() ? 9 / 16 : 16 / 9);
+    var W = window.innerWidth, H = window.innerHeight;
+    var w = Math.min(W, H * ar);
+    el.stage.style.width = Math.round(w) + 'px';
+    el.stage.style.height = Math.round(w / ar) + 'px';
   }
 
   function startCamera() {
@@ -167,25 +260,22 @@
     el.btnRecord.disabled = true;
     el.btnSwitch.disabled = true;
     stopStream();
-    return getMedia(state.facing).then(function (s) {
+    var token = camToken;
+    return acquire(state.facing, token).then(function (r) {
+      if (!r) return;
       // User may have left the record screen while we were waiting for permission.
-      if (!screens.record.classList.contains('active')) {
-        s.getTracks().forEach(function (t) { t.stop(); });
-        return;
-      }
-      stream = s;
-      var vt = s.getVideoTracks()[0];
+      if (!screens.record.classList.contains('active')) { stopTracks(r.s); return; }
+      stream = r.s;
+      var vt = stream.getVideoTracks()[0];
       var settings = vt && vt.getSettings ? vt.getSettings() : {};
       var actualFacing = settings.facingMode || state.facing;
-      // Mirror the PREVIEW only for the front camera. The recorded stream is never mirrored.
-      el.preview.classList.toggle('mirrored', actualFacing === 'user');
-      el.preview.srcObject = s;
-      var p = el.preview.play();
-      if (p && p.catch) p.catch(function () {});
+      geo = computeGeo(r.d, actualFacing);
+      // The saved video is mirrored exactly when the preview is mirrored.
+      el.preview.classList.toggle('mirrored', geo.mirror);
+      layoutStage();
       el.btnRecord.disabled = false;
-      if (!s.getAudioTracks().length) {
-        el.speedLive.textContent = 'No microphone';
-      }
+      el.speedLive.textContent = stream.getAudioTracks().length ? 'Speed ' + state.speed : 'No microphone';
+      window.__cam = { w: r.d.w, h: r.d.h, outW: geo.outW, outH: geo.outH, mirror: geo.mirror, useCanvas: geo.useCanvas, match: geo.match };
     }).catch(function (err) {
       console.warn('getUserMedia failed', err);
       showCamError(explainError(err));
@@ -194,6 +284,13 @@
       el.btnSwitch.disabled = isRecording() || counting;
     });
   }
+
+  // Phone turned: open the camera again so that the picture shape is correct.
+  window.addEventListener('resize', function () {
+    if (!screens.record.classList.contains('active')) return;
+    if (geo && geo.portrait !== screenPortrait() && stream && !isRecording() && !counting) { startCamera(); return; }
+    layoutStage();
+  });
 
   // ---------- Prompter scrolling ----------
   var scroll = { pos: 0, running: false, paused: false, last: 0, raf: 0 };
@@ -251,6 +348,64 @@
   var countTimer = null;
   var wakeLock = null;
   var result = { url: '', file: null };
+  var rec = { mode: 'direct', expW: 0, expH: 0, sawLight: false, drawing: false, track: null };
+
+  function isLit(source) {
+    // True if the picture is not fully black.
+    try {
+      var c = isLit.c || (isLit.c = document.createElement('canvas'));
+      c.width = 16; c.height = 16;
+      var x = c.getContext('2d');
+      x.drawImage(source, 0, 0, 16, 16);
+      var d = x.getImageData(0, 0, 16, 16).data;
+      for (var i = 0; i < d.length; i += 4) { if (d[i] > 24 || d[i + 1] > 24 || d[i + 2] > 24) return true; }
+      return false;
+    } catch (e) { return true; }
+  }
+
+  // Draw the camera picture on a canvas (cropped, and mirrored if necessary) and record the canvas.
+  // This makes the saved video the same as the preview.
+  function startCanvasStream() {
+    var c = el.canvas, v = el.preview, g = geo;
+    c.width = g.outW; c.height = g.outH;
+    var ctx = c.getContext('2d', { alpha: false });
+    var lastDraw = 0, lastCheck = 0;
+    function paint() {
+      ctx.setTransform(g.mirror ? -1 : 1, 0, 0, 1, g.mirror ? c.width : 0, 0);
+      ctx.drawImage(v, g.crop.sx, g.crop.sy, g.crop.sw, g.crop.sh, 0, 0, c.width, c.height);
+    }
+    function loop(now) {
+      if (!rec.drawing) return;
+      if (now - lastDraw >= 30 && v.readyState >= 2) {
+        lastDraw = now;
+        paint();
+        if (!rec.sawLight && now - lastCheck > 700) { lastCheck = now; rec.sawLight = isLit(c); }
+      }
+      requestAnimationFrame(loop);
+    }
+    paint();
+    rec.drawing = true;
+    requestAnimationFrame(loop);
+    var cs = c.captureStream(30);
+    rec.track = cs.getVideoTracks()[0];
+    var out = new MediaStream();
+    out.addTrack(rec.track);
+    stream.getAudioTracks().forEach(function (t) { out.addTrack(t); });
+    return out;
+  }
+  function stopCanvasStream() {
+    rec.drawing = false;
+    if (rec.track) { try { rec.track.stop(); } catch (e) {} }
+    rec.track = null;
+  }
+
+  function makeRecorder(src, mime) {
+    var opts = { videoBitsPerSecond: 8000000, audioBitsPerSecond: 128000 };
+    if (mime) opts.mimeType = mime;
+    try { return new MediaRecorder(src, opts); } catch (e) {}
+    try { if (mime) return new MediaRecorder(src, { mimeType: mime }); } catch (e2) {}
+    return new MediaRecorder(src);
+  }
 
   function isRecording() { return !!recorder && recorder.state !== 'inactive'; }
 
@@ -331,18 +486,24 @@
   }
 
   function startRecording() {
-    if (!stream) { setRecordingUI('idle'); return; }
+    if (!stream || !geo) { setRecordingUI('idle'); return; }
     chunks = [];
     var mime = pickMime();
+    var src = stream;
+    rec.mode = 'direct'; rec.sawLight = false;
+    rec.expW = geo.outW; rec.expH = geo.outH;
+    if (geo.useCanvas) {
+      try { src = startCanvasStream(); rec.mode = 'canvas'; }
+      catch (e0) { console.warn('canvas recording not available', e0); stopCanvasStream(); src = stream; }
+    }
     try {
-      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-    } catch (e) {
-      try { recorder = new MediaRecorder(stream); mime = ''; } catch (e2) {
-        console.error(e2);
-        setRecordingUI('idle');
-        showCamError('Could not start recording: ' + (e2.message || e2.name || 'unknown error'));
-        return;
-      }
+      recorder = makeRecorder(src, mime);
+    } catch (e2) {
+      console.error(e2);
+      stopCanvasStream();
+      setRecordingUI('idle');
+      showCamError('Could not start recording: ' + (e2.message || e2.name || 'unknown error'));
+      return;
     }
     recMime = recorder.mimeType || mime || 'video/mp4';
     recorder.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
@@ -353,6 +514,7 @@
     } catch (e) {
       console.error(e);
       recorder = null;
+      stopCanvasStream();
       setRecordingUI('idle');
       showCamError('Could not start recording: ' + (e.message || e.name || 'unknown error'));
       return;
@@ -374,11 +536,12 @@
   function extFor(mime) { return /mp4/i.test(mime) ? 'mp4' : (/quicktime/i.test(mime) ? 'mov' : 'webm'); }
 
   function onRecorderStop() {
-    var rec = recorder;
+    var oldRec = recorder;
     recorder = null;
+    stopCanvasStream();
     releaseWakeLock();
     setRecordingUI('idle');
-    var baseType = (recMime || (rec && rec.mimeType) || 'video/mp4').split(';')[0];
+    var baseType = (recMime || (oldRec && oldRec.mimeType) || 'video/mp4').split(';')[0];
     var blob = new Blob(chunks, { type: baseType });
     chunks = [];
     stopStream(); // release camera while reviewing
@@ -408,7 +571,43 @@
     el.btnSave.classList.toggle('hidden', !canShareFile());
     show('result');
     // Expose for automated tests / debugging.
-    window.__lastRecording = { size: blob.size, type: baseType, name: name };
+    window.__lastRecording = { size: blob.size, type: baseType, name: name, mode: rec.mode };
+    checkResult(name, blob.size);
+  }
+
+  // Look at the finished video. If it has the wrong shape or is black, change the
+  // recording method for the next time and tell the user.
+  function checkResult(name, size) {
+    var v = el.playback, url = result.url, mode = rec.mode, expW = rec.expW, expH = rec.expH, sawLight = rec.sawLight;
+    var checked = false;
+    function current() { return result.url === url && screens.result.classList.contains('active'); }
+    function onMeta() {
+      v.removeEventListener('loadedmetadata', onMeta);
+      if (!current() || !v.videoWidth) return;
+      var w = v.videoWidth, h = v.videoHeight;
+      el.resultInfo.textContent = name + ' - ' + w + ' x ' + h + ' - ' + (size / 1048576).toFixed(1) + ' MB';
+      window.__lastRecording.w = w; window.__lastRecording.h = h;
+      if (w !== h && expW !== expH && (w > h) !== (expW > expH)) {
+        if (mode === 'direct' && canvasOK()) {
+          save(KEYS.forceCanvas, '1');
+          el.saveMsg.textContent = 'This video came out turned the wrong way. The app has changed its recording method. Tap "Record again".';
+        } else {
+          el.saveMsg.textContent = 'This video came out turned the wrong way on this phone.';
+        }
+      }
+    }
+    function onFrame() {
+      // Only look while the video plays: before that, the player can have no picture yet.
+      if (checked || !current() || v.paused || v.readyState < 2 || v.currentTime < 0.4) return;
+      checked = true;
+      v.removeEventListener('timeupdate', onFrame);
+      if (mode === 'canvas' && sawLight && !isLit(v)) {
+        save(KEYS.noCanvas, '1');
+        el.saveMsg.textContent = 'The mirrored video came out black on this phone. Mirror is now off. Tap "Record again".';
+      }
+    }
+    v.addEventListener('loadedmetadata', onMeta);
+    v.addEventListener('timeupdate', onFrame);
   }
 
   function canShareFile() {
