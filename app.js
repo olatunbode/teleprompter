@@ -311,7 +311,7 @@
     if (!scroll.running) return;
     var dt = scroll.last ? Math.min(0.1, (now - scroll.last) / 1000) : 0;
     scroll.last = now;
-    if (!scroll.paused) {
+    if (!scroll.paused && !drag.moved) {
       var mp = maxPos();
       if (scroll.pos < mp) setPos(Math.min(mp, scroll.pos + pxPerSecond() * dt));
     }
@@ -334,7 +334,32 @@
     scroll.last = 0;
     el.paused.classList.toggle('hidden', !scroll.paused);
   }
-  el.prompter.addEventListener('click', togglePause);
+  // Drag the text up or down to move it by hand. A tap (no movement) pauses or resumes.
+  var drag = { active: false, moved: false, startY: 0, startPos: 0, justDragged: false };
+  el.prompter.addEventListener('pointerdown', function (e) {
+    drag.active = true; drag.moved = false; drag.justDragged = false;
+    drag.startY = e.clientY; drag.startPos = scroll.pos;
+    try { el.prompter.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  el.prompter.addEventListener('pointermove', function (e) {
+    if (!drag.active) return;
+    var dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.abs(dy) > 8) drag.moved = true;
+    if (drag.moved) { setPos(clamp(drag.startPos - dy, 0, maxPos())); e.preventDefault(); }
+  });
+  function endDrag() {
+    if (!drag.active) return;
+    drag.active = false;
+    drag.justDragged = drag.moved;
+    drag.moved = false;
+    scroll.last = 0; // automatic scrolling continues from the new position
+  }
+  el.prompter.addEventListener('pointerup', endDrag);
+  el.prompter.addEventListener('pointercancel', endDrag);
+  el.prompter.addEventListener('click', function () {
+    if (drag.justDragged) { drag.justDragged = false; return; }
+    togglePause();
+  });
 
   el.speedDown.addEventListener('click', function () { setSpeed(state.speed - 1); });
   el.speedUp.addEventListener('click', function () { setSpeed(state.speed + 1); });

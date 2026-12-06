@@ -157,6 +157,7 @@ input[type=range] {
   background: rgba(0, 0, 0, 0.55);
   overflow: hidden;
   cursor: pointer;
+  touch-action: none;
   -webkit-user-select: none;
   user-select: none;
   -webkit-mask-image: linear-gradient(to bottom, #000 82%, transparent 100%);
